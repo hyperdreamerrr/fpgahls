@@ -41,6 +41,8 @@ import subprocess
 import tempfile
 import time
 
+from .verification import inspect_self_test
+
 # 与判分器同源。判分器默认值见 hls-judge:33-34。
 PART = os.environ.get("HLS_PART", "xczu3eg-sbva484-1-e")
 PERIOD_NS = os.environ.get("HLS_PERIOD_NS", "5")
@@ -741,6 +743,7 @@ class HlsToolchain:
             r["stages"]["csim_run"] = {"rc": rc3}
             r["rc"] = rc3
             r["stdout"] = out3
+            r.update(inspect_self_test(out3, rc3))
             if rc3 == 124:
                 # ★ 这里**不**报 env，与上游那个 setup 超时区别对待。
                 #   setup 超时 = 工具自己卡住，那是环境。
@@ -760,6 +763,10 @@ class HlsToolchain:
             if rc3 != 0:
                 r.update(note="测试台返回非零退出码 %d —— 功能不对" % rc3,
                          log=summarize_log(out3))
+                return r
+            if r["numerical_check"] is False:
+                r.update(level=2, kind="selftest-mismatch", log=summarize_log(out3),
+                         note="Self-test explicitly reported a mismatch despite exit code 0")
                 return r
             r["level"] = 3                       # 自写测试台全过
             r["note"] = "自写测试台通过（**不是**官方测试台，官方那关仍可能挂）"

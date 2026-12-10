@@ -53,6 +53,10 @@ from collections import Counter
 
 from .llm import LLM, LLMError, LLMSlowError, extract_blocks
 from .skills import load_skills, select
+from .knowledge import enrich_task
+from .process_trace import guidance as process_trace_guidance
+from .solution_evidence import write_solution_evidence
+from .verification import testbench_guidance
 from .tools import (HlsToolchain, check_signature, close_unbalanced_braces,
                     declared_signature, param_names, signature_alias_shim)
 
@@ -439,6 +443,10 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
 
     system = read_prompt_file("system.md")
     repair_tpl = read_prompt_file("repair.md")
+    system += "\n\n" + process_trace_guidance() + "\n\n" + testbench_guidance()
+    task_block = build_task_block(task.prompt, task.interface, top)
+    task_block, selection = enrich_task(task_block, task.prompt, top)
+    trace.write(tool="knowledge", **selection)
 
     started = time.time()
 
@@ -649,7 +657,6 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
         # ── 组 messages（fix4 H1）：第 1 轮 = system + 题面；之后 = 同一段对话续写 ──
         # `{{CODE}}` 指向**上一轮真正被编译的那份** kernel（`prev_code`），只有当它
         # 缺席（那一轮没抽到码）时才退回 `best` —— 插入符的行号是相对被编译文件的。
-        task_block = build_task_block(task.prompt, task.interface, top)
         focus = ""
         # `shown` 与它的**来路**在同一个分支里一次定下：分成两处算，将来谁把
         # `shown` 改回 `best`，读数器还会照旧报 "last" —— 那是个看着很像真的假数。
@@ -851,7 +858,7 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
                 facts_k, text_k = _classify_detail(1, sc_k)
                 trace.write(tool="selfcheck", round=rnd, level=1, kok=kok_k,
                             kind="kernel-compile", kernel_check=kc2,
-                            kernel_bytes=len(k2), kernel_sha16=_sha16(k2),
+                            kernel_bytes=len(k2), source_sha256=hashlib.sha256((k2 or "").encode("utf-8")).hexdigest(), kernel_sha16=_sha16(k2),
                             note=sc_k["note"][:500], **facts_k)
                 if _better(1, kok_k, best_level, best_kok):
                     best, best_level, best_kok = k2, 1, kok_k
@@ -872,7 +879,7 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
                             status=kc2.get("status"), rc=kc2.get("rc"),
                             diag=(kc2.get("diags") or [])[:3],
                             why=(kc2.get("why") or "")[:200],
-                            kernel_bytes=len(k2), kernel_sha16=_sha16(k2))
+                            kernel_bytes=len(k2), source_sha256=hashlib.sha256((k2 or "").encode("utf-8")).hexdigest(), kernel_sha16=_sha16(k2))
             if k2 and ok2 and not probe_failed and _better(0, 0, best_level, best_kok):
                 best, best_level, best_kok = k2, 0, 0
                 best_note = "被 `max_tokens` 截断，只取到了 kernel（未自验）"
@@ -956,7 +963,7 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
         # 于是「这一轮模型到底改没改 kernel」只能靠推断。sha16 相同就是没改。
         trace.write(tool="extract", round=rnd, truncated=False,
                     kernel_bytes=len(kernel), tb_bytes=len(tb or ""),
-                    kernel_sha16=_sha16(kernel), tb_sha16=_sha16(tb),
+                    source_sha256=hashlib.sha256((kernel or "").encode("utf-8")).hexdigest(), kernel_sha16=_sha16(kernel), tb_sha16=_sha16(tb),
                     # ADDENDUM A.1：这一轮在末尾补了几个 `}`（0 = 没出手）。
                     # 只在真出手时记非零值，读数时「补过没有」不靠推断。
                     **({"balance_fix": _nclose} if _nclose else {}),
@@ -965,7 +972,8 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
         # ── 闸门 1：签名。0 秒、0 次 EDA。放在最前面，因为它挡住了一整类
         #    必落 L1 的错，而验它不需要花任何机器时间。
         ok, why = check_signature(kernel, task.interface, top, task.prompt)
-        trace.write(tool="signature", round=rnd, ok=ok, note=why[:500])
+        trace.write(tool="signature", round=rnd, ok=ok, note=why[:500],
+                    source_sha256=hashlib.sha256(kernel.encode("utf-8")).hexdigest())
         if not ok:
             # fix11：改了名但参数表等价的实现 —— 补一个同名转发包壳。
             # 纯机械改写，0 次 EDA；补完**再跑一次闸**，转绿才算数（正面证据，
@@ -1019,7 +1027,7 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
                 facts_k, text_k = _classify_detail(1, sc_k)
                 trace.write(tool="selfcheck", round=rnd, level=1, kok=kok,
                             kind="kernel-compile", kernel_check=kc,
-                            kernel_bytes=len(kernel), kernel_sha16=_sha16(kernel),
+                            kernel_bytes=len(kernel), source_sha256=hashlib.sha256((kernel or "").encode("utf-8")).hexdigest(), kernel_sha16=_sha16(kernel),
                             note=sc_k["note"][:500], **facts_k)
                 if _better(1, kok, best_level, best_kok):
                     best, best_level, best_kok = kernel, 1, kok
@@ -1068,6 +1076,7 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
         # fix5（改动 A）：本轮 kernel「自己编得过吗」的**三值**证据，与 level 并列。
         kok = _kernel_ok(sc, lvl)
         trace.write(tool="selfcheck", round=rnd, level=lvl, kok=kok,
+                    source_sha256=hashlib.sha256(kernel.encode("utf-8")).hexdigest(),
                     env=sc["env"], rc=sc["rc"], kind=sc.get("kind"),
                     note=(sc["note"] or tb_note)[:300],
                     stages=sc["stages"],
@@ -1080,6 +1089,9 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
                     # fix10 T：桩测试台探针（只在「测试台编不过 ∧ 宿主 skipped」
                     #   的轮才有这一列；其余轮不写键）
                     **({"stub_probe": sc["stub_probe"]} if sc.get("stub_probe") else {}),
+                    numerical_check=sc.get("numerical_check"),
+                    numerical_scope=sc.get("numerical_scope", "unestablished"),
+                    check_protocol=sc.get("check_protocol", "missing"),
                     elapsed_s=round(time.time() - t1, 2),
                     excerpt=sc["log"][:2000])
 
@@ -1154,7 +1166,7 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
                         kernel, top,
                         timeout_s=max(60.0, min(remaining(), CSYNTH_MAX_S)),
                         headers=headers)
-                    trace.write(tool="csynth", round=rnd, rc=ksyn_rc,
+                    trace.write(tool="csynth", round=rnd, source_sha256=hashlib.sha256(kernel.encode("utf-8")).hexdigest(), rc=ksyn_rc,
                                 when="kernel-only", evidence=ksyn_src,
                                 elapsed_s=round(time.time() - t2, 2),
                                 excerpt=ksyn_log[:1500])
@@ -1177,7 +1189,7 @@ def solve(llm: LLM, trace: Trace, task: Task, top: str, save=None) -> str:
                 rc4, log4 = hls.csynth(kernel, top,
                                        timeout_s=max(60.0, min(remaining(), CSYNTH_MAX_S)),
                                        headers=headers)
-                trace.write(tool="csynth", round=rnd, rc=rc4,
+                trace.write(tool="csynth", round=rnd, source_sha256=hashlib.sha256(kernel.encode("utf-8")).hexdigest(), rc=rc4,
                             elapsed_s=round(time.time() - t2, 2),
                             excerpt=log4[:1500])
                 if rc4 == 0:
@@ -2167,6 +2179,14 @@ def main(argv: list[str] | None = None) -> int:
     trace = Trace(os.path.join(args.output, "trace.jsonl"))
 
     code = ""
+
+    def save_candidate(candidate):
+        save_solution(sol_path, candidate)
+        try:
+            write_solution_evidence(sol_path, trace.path)
+        except (OSError, UnicodeError, ValueError, TypeError) as exc:
+            trace.write(tool="solution-evidence", event="error", diagnostic=str(exc)[:500])
+
     try:
         task = Task(args.input)
         if args.top:
@@ -2189,7 +2209,7 @@ def main(argv: list[str] | None = None) -> int:
                     # 判定器把整个题目目录当 input 递进来，测试台与金标就在旁边。
                     read_only=["prompt.txt", "interface.txt", "top.txt"])
         code = solve(llm, trace, task, top,
-                     save=lambda c: save_solution(sol_path, c))
+                     save=save_candidate)
     except Exception as exc:  # noqa: BLE001 -- never fail loudly, see run.sh
         trace.write(tool="agent", event="error",
                     excerpt=("%s: %s" % (type(exc).__name__, exc))[:500])
@@ -2201,6 +2221,10 @@ def main(argv: list[str] | None = None) -> int:
         if code or not os.path.exists(sol_path):
             save_solution(sol_path, code or "")
         trace.write(tool="agent", event="done", bytes=len(code or ""))
+        try:
+            write_solution_evidence(sol_path, trace.path)
+        except (OSError, UnicodeError, ValueError, TypeError) as exc:
+            trace.write(tool="solution-evidence", event="error", diagnostic=str(exc)[:500])
         trace.close()
 
     return 0

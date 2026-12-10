@@ -1,0 +1,34 @@
+{
+  "corpus_SHA256": "df4af0cd4e83259c8908c1f0ed13cc4d72ff6ba5acf54c5f18bd9c385082b6b1",
+  "rows": 2877,
+  "format": "original source-traceable chunks; unmodified",
+  "sources": [
+    {
+      "repository": "https://github.com/KastnerRG/pp4fpgas",
+      "commit": "765b37e0419db0b7db9edb2712f6b702f477179e",
+      "license": "CC-BY-4.0"
+    },
+    {
+      "repository": "https://github.com/Xilinx/Vitis-HLS-Introductory-Examples",
+      "commit": "f3554a9eb41d24767b277bf32b128ceef2b8a274",
+      "license": "Apache-2.0"
+    },
+    {
+      "repository": "https://github.com/Xilinx/Vitis-Tutorials",
+      "commit": "b399acf6d4d3d74c90ce08e2c6e29836f8154cee",
+      "license": "MIT"
+    },
+    {
+      "repository": "https://github.com/Xilinx/Vitis_Libraries",
+      "commit": "e22b32c885e1803fc0ada751e912b02cfcd24f87",
+      "license": "Apache-2.0"
+    }
+  ],
+  "attribution": "Public technical material from KastnerRG/pp4fpgas and Xilinx repositories. Each chunk preserves its original URL, revision, source hash and license. Text extraction provenance is retained from the existing knowledge corpus.",
+  "retrieval_scope": "Literal operation/domain matching; no task answers or testbench oracles.",
+  "license_urls": {
+    "CC-BY-4.0": "https://creativecommons.org/licenses/by/4.0/",
+    "MIT": "https://opensource.org/license/mit",
+    "Apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+}
